@@ -1,0 +1,854 @@
+<!doctype html><html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NOTE LINK — v0.8.S</title>
+<!--
+PATCH HEADER: 2025-09-29 JST / VERSION HF6S-1P-RS6
+CHANGES vs RS5:
+  - PC: メニューバーclick阻害を解消（pointerdownでは抑止しない。ドラッグ中のみ抑止）
+  - PC: 実寸優先（入ればscale=1）。入らない時は余白0で最大化（横/高さフィット）
+  - Tablet: ツールバーをオーバーレイ化（紙レイアウト不変／横幅を消費しない）
+  - Mobile: 余白ゼロのまま
+  - Tools: ペン/マーカー/消しゴム/テキストの設定を完全分離（palm/pressure/tilt含む）。JSON保存・復元
+  - ラベル短縮維持（NOTE LINK — v0.8.S）, BUILD: HF6S-RS6
+-->
+<style>
+:root{
+  --ink:#e6f1ff;--ink-dim:#9bd6e9;--bg:#0b1020;--panel:#101827;--accent:#3f78ff;
+  --ok:#20e3c2;--muted:#2a3550;--shadow:0 10px 24px rgba(0,0,0,.45);
+  --topbar-h:44px;--toolbar-w:56px;
+}
+*{box-sizing:border-box}
+html,body{
+  height:100%;margin:0;background:var(--bg);color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Hiragino Kaku Gothic ProN",Meiryo,sans-serif;
+  -webkit-user-select:none;user-select:none;overflow-x:hidden;
+}
+
+/* ===== Topbar ===== */
+header.topbar{
+  position:fixed;top:0;left:0;right:0;z-index:2000;height:var(--topbar-h);
+  display:flex;align-items:center;gap:8px;padding:0 10px;font-size:12px;color:#fff;
+  background:linear-gradient(0deg,rgba(42,84,255,.16),rgba(42,84,255,.16)),var(--accent);
+  border-bottom:1px solid #ffffff26; white-space:nowrap; overflow:hidden;
+  padding-top:env(safe-area-inset-top);
+}
+.topbar .brand{flex:0 0 auto;font-weight:800}
+@media (max-width: 480px){ .topbar .brand{display:none} }
+.topbar .rail-wrap{ position:relative; flex:1 1 auto; min-width:40px; }
+.topbar .rail-scroll{
+  position:relative; flex:1 1 auto; min-width:40px;
+  overflow-x:auto; overflow-y:hidden; display:flex; align-items:center; gap:8px;
+  white-space:nowrap; -webkit-overflow-scrolling:touch; scrollbar-width:none;
+  cursor:grab; user-select:none; -webkit-user-select:none; touch-action:pan-x;
+}
+.topbar .rail-scroll::-webkit-scrollbar{display:none}
+.topbar .rail-scroll.dragging{ cursor:grabbing }
+.topbar .right-fixed{flex:0 0 auto;display:flex;align-items:center;gap:8px}
+.topbar .btn{height:28px;padding:0 10px;border-radius:10px;background:#ffffff33;
+  border:1px solid #ffffff38;color:#fff;display:inline-flex;align-items:center}
+.topbar .btn:active{transform:translateY(1px)}
+.build{opacity:.8}
+
+/* フェード＆ヒント */
+.rail-fade{position:absolute;top:0;bottom:0;width:28px;pointer-events:none;opacity:0;transition:opacity .2s}
+.rail-fade.left{left:0;background:linear-gradient(to right,rgba(0,0,0,.35),rgba(0,0,0,0))}
+.rail-fade.right{right:0;background:linear-gradient(to left,rgba(0,0,0,.35),rgba(0,0,0,0))}
+.rail-wrap.can-overflow:not(.at-start) .rail-fade.left{opacity:.9}
+.rail-wrap.can-overflow:not(.at-end) .rail-fade.right{opacity:.9}
+.rail-hint{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  background:#0009;color:#fff;padding:2px 8px;border-radius:12px;font-size:11px;line-height:1.9;letter-spacing:.02em;
+  pointer-events:none;opacity:0;transition:opacity .25s;box-shadow:0 4px 10px rgba(0,0,0,.25)
+}
+.rail-hint.show{opacity:1;animation:railPulse 1.6s ease-in-out 2}
+@keyframes railPulse{0%,100%{transform:translate(-50%,-50%) scale(1)}50%{transform:translate(-50%,-50%) scale(1.06)}}
+
+/* ===== Layout ===== */
+#wrap{position:relative;height:100%;padding-top:var(--topbar-h)}
+#stage{position:absolute;inset:0;padding-left:var(--toolbar-w);padding-right:0}
+.toolbar-right #stage{padding-left:0;padding-right:var(--toolbar-w)}
+/* タブレットのオーバーレイ: ツールバーが紙幅を消費しない */
+.overlay-toolbar #stage{padding-left:0!important;padding-right:0!important}
+#viewport{position:absolute;inset:0;transform-origin:0 0;touch-action:none}
+#paper,#guide,#paint{position:absolute;left:var(--toolbar-w);top:0;right:0;bottom:0}
+.toolbar-right #paper,.toolbar-right #guide,.toolbar-right #paint{left:0;right:var(--toolbar-w)}
+.overlay-toolbar #paper,.overlay-toolbar #guide,.overlay-toolbar #paint{left:0!important;right:0!important}
+#paper,#guide{z-index:100;pointer-events:none}
+#paint{z-index:120;touch-action:none;-webkit-touch-callout:none}
+
+/* ===== Sidebar / Tools ===== */
+.sidebar{
+  position:fixed;z-index:1500;left:0;top:var(--topbar-h);bottom:0;width:var(--toolbar-w);
+  display:flex;flex-direction:column;align-items:center;background:rgba(0,0,0,.86);
+  box-shadow:0 0 0 1px var(--muted) inset; transition:width .18s;
+}
+.toolbar-right .sidebar{left:auto;right:0}
+.sidebar .rail{width:100%;padding:6px;display:flex;flex-direction:column;gap:8px}
+.tool{display:grid;place-items:center;width:100%;height:36px;border-radius:10px;cursor:pointer;
+  background:rgba(22,26,38,.75);border:1px solid rgba(50,60,100,.6);
+  outline:1px solid rgba(79,124,255,.35);box-shadow:0 0 0 2px rgba(0,0,0,.12)}
+.tool:hover{outline:1px solid rgba(79,124,255,.5)}
+.tool.active{outline:1px solid var(--ok)}
+.tool svg{width:18px;height:18px;stroke:var(--ink);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* 折り畳み時：全幅化＆サイドバー非表示 */
+body.tb-collapsed{ --toolbar-w:0px }
+body.tb-collapsed .sidebar{ display:none }
+
+/* 折り畳み時のみ “三角ハンドル” */
+.tb-handle{
+  position:fixed;z-index:1600;top:calc(var(--topbar-h) + 8px);left:8px;
+  width:36px;height:36px;border-radius:10px;display:none;place-items:center;
+  background:#0b1020;color:#fff;border:1px solid #ffffff2e;box-shadow:0 4px 10px rgba(0,0,0,.35);
+  touch-action:none;user-select:none;-webkit-user-select:none
+}
+body.tb-collapsed .tb-handle{ display:grid }
+.tb-handle svg{width:18px;height:18px;stroke:#e6f1ff;fill:none;stroke-width:2}
+
+/* ===== Panel / Text ===== */
+.panel{position:absolute;z-index:1400;left:70px;top:calc(var(--topbar-h) + 10px);
+  min-width:280px;max-width:320px;padding:8px 12px 10px;border-radius:14px;color:var(--ink);
+  background:var(--panel);border:1px solid #ffffff24;box-shadow:var(--shadow);
+  display:none;user-select:none;max-height:calc(100vh - var(--topbar-h) - 24px);overflow:auto}
+.panel.show{display:block}
+.panel .handle{position:sticky;top:0;display:flex;align-items:center;gap:8px;padding:8px 12px;
+  margin:-8px -12px 8px;background:var(--panel);border-bottom:1px solid #ffffff20;border-radius:14px 14px 0 0;cursor:grab;touch-action:none}
+#panelTool{flex:1;font-weight:600;font-size:14px;text-align:left}
+.panel .close{margin-left:auto;height:26px;padding:0 10px;border-radius:8px;border:1px solid #ffffff2e;background:#ffffff14;color:#fff;font-size:14px}
+
+.text-layer{position:absolute;left:var(--toolbar-w);top:0;right:0;bottom:0;z-index:130;pointer-events:none}
+.toolbar-right .text-layer{left:0;right:var(--toolbar-w)}
+.overlay-toolbar .text-layer{left:0!important;right:0!important}
+.note-text{position:absolute;min-width:64px;min-height:28px;padding:6px 8px;color:#111;background:transparent;
+  border-radius:6px;pointer-events:auto}
+.note-text .note-inner{min-width:64px;min-height:18px;outline:1px dashed #ffffff40;background:transparent}
+.note-text:focus-within .note-inner{outline:2px solid var(--ok); background:#ffffffa0}
+.note-text .del{position:absolute;right:-8px;top:-10px;font-size:11px;color:#fff;background:#0008;border:1px solid #fff3;border-radius:8px;padding:2px 6px;display:none}
+.note-text:focus-within .del{display:block}
+
+@media print{header.topbar,.sidebar,.panel{display:none!important}#stage{padding-left:0!important;padding-right:0!important}body,html,#wrap{height:auto}}
+
+.page-nav{display:inline-flex;gap:6px;align-items:center}
+#pageIndicator{min-width:48px;text-align:center}
+#morePanel{position:fixed;right:10px;top:calc(var(--topbar-h) + 6px);z-index:3000;display:none;
+  background:var(--panel);border:1px solid #ffffff24;border-radius:12px;box-shadow:var(--shadow);padding:8px}
+#morePanel .btn{margin:4px 0;display:block;width:100%}
+</style>
+</head>
+<body>
+<header class="topbar" id="topbar">
+  <div class="brand"><strong id="verText">NOTE LINK — v0.8.S</strong></div>
+
+  <div class="rail-wrap" id="railWrap">
+    <div class="rail-scroll" id="railScroll">
+      <button class="btn" id="btnSetBgTop">背景</button>
+      <button class="btn" id="btnLoad">読み込み</button>
+      <button class="btn" id="btnSave">保存</button>
+
+      <button class="btn" id="btnZoomOut">−</button>
+      <button class="btn" id="btnZoomReset">100%</button>
+      <button class="btn" id="btnZoomIn">＋</button>
+
+      <button class="btn" id="btnUndo">UNDO</button>
+      <button class="btn" id="btnRedo">REDO</button>
+      <button class="btn" id="btnPrint">印刷</button>
+      <button class="btn" id="btnPng">PNG</button>
+      <button class="btn" id="btnShare">共有</button>
+
+      <span class="page-nav">
+        <button class="btn" id="btnPrev">◀︎ 前</button>
+        <span id="pageIndicator">1/1</span>
+        <button class="btn" id="btnNext">次 ▶︎</button>
+      </span>
+
+      <span class="build" id="buildText">BUILD: HF6S-RS6</span>
+    </div>
+    <div id="railHint" class="rail-hint" aria-hidden="true">⇠ スライド ⇢</div>
+    <div class="rail-fade left"  aria-hidden="true"></div>
+    <div class="rail-fade right" aria-hidden="true"></div>
+  </div>
+
+  <div class="right-fixed">
+    <button class="btn" id="btnMore">⋯</button>
+  </div>
+</header>
+
+<!-- 折り畳み時のみ出る “三角ハンドル”（閉=▼ / 開=▲） -->
+<button id="tbHandle" class="tb-handle" aria-expanded="false" title="ツールバー 開く/閉じる">
+  <svg viewBox="0 0 24 24"><path d="M5 9 L12 16 L19 9 Z"/></svg>
+</button>
+
+<div id="morePanel">
+  <button class="btn" id="btnAddPage_m">＋ページ</button>
+  <button class="btn" id="btnSetBg_m">画像を背景に設定</button>
+</div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="rail">
+    <button class="tool" id="btnSidebarToggle" data-tool="toggle" title="ツールバーの開閉">
+      <svg viewBox="0 0 24 24"><path d="M5 15 L12 7 L19 15 M19 15 L5 15"/></svg>
+    </button>
+    <button class="tool" data-tool="pen" title="ペン">
+      <svg viewBox="0 0 24 24"><path d="M3 21l4-1 12-12-3-3L4 17l-1 4zM14 6l3 3"/></svg>
+    </button>
+    <button class="tool" data-tool="marker" title="マーカー">
+      <svg viewBox="0 0 24 24"><path d="M3 16l10-10 5 5-10 10-5 1 1-6zM13 6l5 5"/></svg>
+    </button>
+    <button class="tool" data-tool="eraser" title="消しゴム">
+      <svg viewBox="0 0 24 24"><path d="M3 15l8-8 6 6-6 6H7zM13 7l4 4"/></svg>
+    </button>
+    <button class="tool" data-tool="hand" title="選択/パン">
+      <svg viewBox="0 0 24 24"><path d="M9 11V6a2 2 0 0 1 4 0v5M13 11V5a2 2 0 1 1 4 0v8M9 11a2 2 0 0 1 4 0v8l-2 2-4-4-2-6 2-1z"/></svg>
+    </button>
+    <button class="tool" data-tool="keyboard" title="テキスト">
+      <svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"></rect><path d="M7 10h10M5 13h14"/></svg>
+    </button>
+    <button class="tool" data-tool="settings" title="ツール設定（表示/非表示）">
+      <svg viewBox="0 0 24 24"><path d="M12 7.5a4.5 4.5 0 1 1 0 9 4.5 0 0 1 0-9zM4 13h2l1 2-1 2H4l-1-2 1-2zm14 0h2l1 2-1 2h-2l-1-2 1-2zM8 4h2l2 1 2-1h2l1 2-1 2h-2l-2-1-2 1H8L7 6l1-2z"/></svg>
+    </button>
+  </div>
+</aside>
+
+<div class="panel" id="panel">
+  <div class="handle" id="panelHandle">
+    <div id="panelTool">-</div>
+    <button class="close" id="panelClose">☒</button>
+  </div>
+  <div class="row"><label>色</label><input type="color" id="uiColor" value="#000000"></div>
+  <div class="row" id="rowSize"><label>太さ</label><input type="range" min="1" max="60" value="4" id="uiSize"><span id="uiSizeVal">4px</span></div>
+  <div class="row" id="rowAlpha"><label>不透明度</label><input type="range" min="10" max="100" value="50" id="uiAlpha"><span id="uiAlphaVal">50%</span></div>
+  <div class="row" id="rowLineCap"><label>端の形</label>
+    <select id="uiCap"><option value="butt">□ 角</option><option value="round" selected>● 丸</option></select>
+  </div>
+  <div class="row" id="rowStraight"><label>直線モード</label>
+    <label><input type="checkbox" id="uiStraight">（モバイル / 15°刻み）</label>
+    <label><input type="checkbox" id="uiGridFirst">グリッド優先</label>
+  </div>
+  <div class="row" id="rowGrid"><label>グリッド</label>
+    <label><input type="checkbox" id="uiGrid"> 表示</label>
+    <select id="uiGridStep"><option value="5">5mm</option><option value="10" selected>10mm</option><option value="15">15mm</option></select>
+    <input type="color" id="uiGridColor" value="#b7bfd6"/>
+  </div>
+  <div class="row" id="rowPenExt">
+    <label>ペン拡張</label>
+    <label><input type="checkbox" id="uiPalm" checked> パーム除外</label>
+    <label><input type="checkbox" id="uiPressure" checked> 圧力</label>
+    <label><input type="checkbox" id="uiTilt" checked> 傾き</label>
+  </div>
+  <div class="row" id="rowTextOps" style="display:none;gap:6px">
+    <label>テキスト</label>
+    <button id="btnTextAdd">追加</button>
+    <button id="btnTextBold">太字</button>
+    <button id="btnTextIt">斜体</button>
+    <button id="btnTextDel">選択削</button>
+    <button id="btnTextBoxDel">枠削</button>
+  </div>
+</div>
+
+<div id="wrap"><div id="stage">
+  <div id="viewport">
+    <canvas id="paper"></canvas>
+    <canvas id="guide"></canvas>
+    <canvas id="paint"></canvas>
+    <div class="text-layer" id="textLayer"></div>
+  </div>
+</div></div>
+
+<script>
+/* ===== util & nodes ===== */
+const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
+const DPR=Math.max(1, self.devicePixelRatio||1);
+const topbar=$('#topbar'), panel=$('#panel'), viewport=$('#viewport');
+const cvPaper=$('#paper'), gPaper=cvPaper.getContext('2d');
+const cvGuide=$('#guide'), gGuide=cvGuide.getContext('2d');
+const cv=$('#paint'), ctx=cv.getContext('2d',{alpha:true});
+const textLayer=$('#textLayer');
+$('#verText').textContent='NOTE LINK — v0.8.S';
+$('#buildText').textContent='BUILD: HF6S-RS6';
+
+/* ===== helpers ===== */
+const isTouchDevice = ()=> (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || (navigator.maxTouchPoints>0);
+const isTablet = ()=> isTouchDevice() && Math.min(innerWidth, innerHeight) >= 600;
+
+/* ===== layout & zoom ===== */
+let zoom=1, panX=0, panY=0, W=0, H=0;
+function applyBars(){ const h=Math.round(topbar.getBoundingClientRect().height)||44; document.documentElement.style.setProperty('--topbar-h',h+'px'); }
+function updateViewportTransform(){ const tx=panX/zoom, ty=panY/zoom; viewport.style.transform=`scale(${zoom}) translate(${tx}px,${ty}px)`; }
+
+function fitCanvases(){
+  const vr=viewport.getBoundingClientRect();
+  W=Math.max(1, Math.round(vr.width)); H=Math.max(1, Math.round(vr.height));
+  for(const c of [cvPaper,cvGuide,cv]){ c.width=Math.round(W*DPR); c.height=Math.round(H*DPR); c.style.width=W+'px'; c.style.height=H+'px'; }
+  layoutPaper(); drawPaper(); redrawAll();
+}
+addEventListener('resize',()=>{applyBars(); decideOverlay(); fitCanvases(); clampHandle(); updateRailDiscoverability();});
+if (window.visualViewport){ visualViewport.addEventListener('resize', ()=>{ applyBars(); decideOverlay(); fitCanvases(); clampHandle(); updateRailDiscoverability(); }); }
+addEventListener('orientationchange', ()=>{ applyBars(); decideOverlay(); fitCanvases(); clampHandle(); updateRailDiscoverability(); });
+applyBars();
+
+/* ===== paper & grid ===== */
+function mm2pxDev(mm){return mm*96/25.4*DPR}   // device px for canvas math
+const A4={wmm:210,hmm:297}; let paperRect={x:0,y:0,w:0,h:0};
+function layoutPaper(){
+  const a4w=mm2pxDev(A4.wmm), a4h=mm2pxDev(A4.hmm);
+  const vw=cv.width, vh=cv.height;
+
+  // PC: 実寸優先。入るならscale=1 & 24px*DPRの見栄え余白。入らないなら余白0で最大化
+  // Mobile/Tablet: 常に余白0で最大化（Mobileは横幅優先、Tabletも基本フィット）
+  let scale;
+  if(!isTouchDevice()){
+    const fitsAt1 = (a4w <= vw) && (a4h <= vh);
+    const margin = fitsAt1 ? 24*DPR : 0;
+    const sW=(vw - 2*margin)/a4w;
+    const sH=(vh - 2*margin)/a4h;
+    scale = fitsAt1 ? 1 : Math.min(sW, sH);
+    const w=a4w*scale, h=a4h*scale;
+    paperRect={w,h,x:(vw-w)/2,y:(vh-h)/2};
+  }else{
+    // Touch: 余白0、最大化（横幅フィット、はみ出すなら高さに合わせる）
+    const sW=vw/a4w, sH=vh/a4h;
+    scale = Math.min(sW, sH);
+    const w=a4w*scale, h=a4h*scale;
+    paperRect={w,h,x:(vw-w)/2,y:(vh-h)/2};
+  }
+}
+let gridOn=false, gridStepMM=10, gridColor='#b7bfd6';
+function drawPaper(){
+  const g=gPaper; g.clearRect(0,0,cvPaper.width,cvPaper.height);
+  g.fillStyle='#0b1020'; g.fillRect(0,0,cvPaper.width,cvPaper.height);
+  const pg=Pages.cur(); g.fillStyle='#fff'; g.fillRect(paperRect.x,paperRect.y,paperRect.w,paperRect.h);
+  if(pg.bg && pg.bg.img){ g.drawImage(pg.bg.img,paperRect.x,paperRect.y,paperRect.w,paperRect.h); }
+  if(gridOn){ const step=Math.max(2, Math.round(mm2pxDev(gridStepMM)*(paperRect.h/mm2pxDev(A4.hmm))));
+    g.save(); g.strokeStyle=gridColor+'88'; g.lineWidth=1*DPR; g.beginPath();
+    for(let y=paperRect.y+step; y<=paperRect.y+paperRect.h-step; y+=step){ g.moveTo(paperRect.x,y); g.lineTo(paperRect.x+paperRect.w,y); }
+    g.stroke(); g.restore();
+  }
+}
+
+/* ===== pages ===== */
+const Pages={ list:[{strokes:[],textsHTML:'',bg:null}], idx:0, cur(){ return this.list[this.idx]; } };
+function updatePageIndicator(){ $('#pageIndicator').textContent=(Pages.idx+1)+'/'+Pages.list.length; }
+function setPage(i){
+  Pages.cur().textsHTML = textLayer.innerHTML || '';
+  Pages.idx = Math.max(0, Math.min(Pages.list.length-1, i));
+  textLayer.innerHTML = Pages.cur().textsHTML || '';
+  rehydrateTextLayer();
+  drawPaper(); redrawAll(); updatePageIndicator(); pushHistory();
+}
+$('#btnPrev').onclick=()=>setPage(Pages.idx-1);
+$('#btnNext').onclick=()=>setPage(Pages.idx+1);
+
+/* ===== more panel ===== */
+const morePanel=$('#morePanel'); const btnMore=$('#btnMore');
+function toggleMore(on){ morePanel.style.display=on?'block':'none'; }
+btnMore.onclick=()=>toggleMore(morePanel.style.display!=='block');
+addEventListener('click',e=>{ if(!morePanel.contains(e.target) && e.target!==btnMore) toggleMore(false); });
+$('#btnAddPage_m').onclick=()=>{ const pos=Pages.idx+1; Pages.list.splice(pos,0,{strokes:[],textsHTML:'',bg:null}); setPage(pos); toggleMore(false); };
+$('#btnSetBg_m').onclick=async()=>{ await setBackgroundFromPicker(); toggleMore(false); };
+
+/* ===== tools & panel ===== */
+let tool='pen';
+const perTool={
+  pen:{color:'#000000',size:4,alpha:1,cap:'round',straight:false,palm:true,pressure:true,tilt:true},
+  marker:{color:'#ffff00',size:16,alpha:.5,cap:'butt',straight:false,palm:true,pressure:true,tilt:true},
+  eraser:{size:24,palm:true,pressure:true,tilt:true},
+  keyboard:{palm:true,pressure:true,tilt:true}
+};
+let color=perTool.pen.color, size=perTool.pen.size, alpha=1, cap='round';
+let straightToggle=false; let palmReject=true, pressureOn=true, tiltOn=true;
+
+function saveToolState(k){
+  const p=perTool[k]||(perTool[k]={});
+  p.color=color; p.size=size; if(k==='marker') p.alpha=alpha; p.cap=cap;
+  p.straight=!!straightToggle; p.palm=!!palmReject; p.pressure=!!pressureOn; p.tilt=!!tiltOn;
+}
+function loadToolState(k){
+  const p=perTool[k]||{};
+  color=p.color??color; size=p.size??size;
+  alpha=(k==='marker')?(p.alpha??alpha):alpha;
+  cap=p.cap??cap; straightToggle=!!p.straight;
+  palmReject=p.palm!=null?p.palm:palmReject;
+  pressureOn=p.pressure!=null?p.pressure:pressureOn;
+  tiltOn=p.tilt!=null?p.tilt:tiltOn;
+}
+function setActiveTool(t){
+  saveToolState(tool); tool=t; loadToolState(t);
+  $$('.tool').forEach(b=>b.classList.toggle('active', b.dataset.tool===t));
+  $('#panelTool').textContent=t;
+  $('#rowAlpha').style.display=(t==='marker')?'':'none';
+  $('#rowLineCap').style.display=(t==='marker'||t==='pen')?'':'none';
+  $('#rowStraight').style.display=(t==='pen'||t==='marker')?'':'none';
+  $('#rowTextOps').style.display=(t==='keyboard')?'':'none';
+  $('#rowSize').style.display=(t==='pen'||t==='marker'||t==='eraser')?'':'none';
+  $('#rowPenExt').style.display=(t==='pen'||t==='marker')?'':'none';
+  textLayer.style.pointerEvents = (t==='keyboard') ? 'auto' : 'none';
+  cv.style.cursor=(t==='hand')?'grab':(t==='keyboard')?'text':'crosshair';
+  syncUI();
+}
+$$('.tool').forEach(btn=>{
+  if(btn.id==='btnSidebarToggle') return;
+  btn.addEventListener('click', ()=>{
+    const t=btn.dataset.tool;
+    if(t==='settings'){
+      const willShow=!panel.classList.contains('show');
+      panel.classList.toggle('show', willShow);
+      btn.classList.toggle('active', willShow);
+      return;
+    }
+    setActiveTool(t);
+  });
+});
+$('#btnSidebarToggle').onclick=()=>toggleToolbar('auto');
+
+/* パネル移動 */
+(()=>{const handle=$('#panelHandle');let dragging=false,sx=0,sy=0,ox=0,oy=0,id=0;
+function down(e){ if(e.target.closest('#panelClose')) return; dragging=true; id=e.pointerId||1; try{panel.setPointerCapture(id)}catch{}; sx=e.clientX; sy=e.clientY; const r=panel.getBoundingClientRect(); ox=r.left; oy=r.top; e.preventDefault();}
+function move(e){ if(!dragging) return; const nx=ox+(e.clientX-sx),ny=oy+(e.clientY-sy); panel.style.left=Math.max(56,nx)+'px'; const top=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'))+6; panel.style.top=Math.max(top,ny)+'px';}
+function up(){ dragging=false; try{panel.releasePointerCapture(id)}catch{} }
+handle.addEventListener('pointerdown',down,{passive:false});
+panel.addEventListener('pointermove',move,{passive:false});
+panel.addEventListener('pointerup',up,{passive:false});
+panel.addEventListener('pointercancel',up,{passive:false});
+$('#panelClose').addEventListener('click',()=>{ panel.classList.remove('show'); $$('.tool[data-tool="settings"]').forEach(b=>b.classList.remove('active')); });
+})();
+const ui={color:$('#uiColor'),size:$('#uiSize'),alpha:$('#uiAlpha'),sizeVal:$('#uiSizeVal'),alphaVal:$('#uiAlphaVal'),cap:$('#uiCap'),straight:$('#uiStraight'),gOn:$('#uiGrid'),gStep:$('#uiGridStep'),gColor:$('#uiGridColor'),palm:$('#uiPalm'),pressure:$('#uiPressure'),tilt:$('#uiTilt')};
+function pxToMm(px){return px*25.4/96}
+function syncUI(){ui.color.value=color;ui.size.value=size;ui.sizeVal.textContent=`${size}px (${pxToMm(size).toFixed(2)} mm)`;ui.alpha.value=Math.round((tool==='marker'?alpha:0.5)*100);ui.alphaVal.textContent=Math.round((tool==='marker'?alpha:0.5)*100)+'%';ui.cap.value=cap;ui.straight.checked=straightToggle;ui.gOn.checked=gridOn;ui.gStep.value=String(gridStepMM);ui.gColor.value=gridColor;ui.palm.checked=palmReject;ui.pressure.checked=pressureOn;ui.tilt.checked=tiltOn;}
+function onPanelChange(){color=ui.color.value;size=+ui.size.value;alpha=(tool==='marker')?(+ui.alpha.value/100):alpha;ui.sizeVal.textContent=`${size}px (${pxToMm(size).toFixed(2)} mm)`;ui.alphaVal.textContent=Math.round(alpha*100)+'%';cap=ui.cap.value;straightToggle=ui.straight.checked;gridOn=ui.gOn.checked;gridStepMM=+ui.gStep.value;gridColor=ui.gColor.value;palmReject=ui.palm.checked;pressureOn=ui.pressure.checked;tiltOn=ui.tilt.checked; drawPaper();redrawAll(); saveToolState(tool);}
+Object.values(ui).forEach(el=>el.addEventListener('input',onPanelChange));
+
+/* ===== pointer mapping & draw ===== */
+function pointerToCanvas(e){ const r=cv.getBoundingClientRect(); return { x:(e.clientX - r.left)*(cv.width/r.width), y:(e.clientY - r.top)*(cv.height/r.height) }; }
+function inPaperXY(x,y){ return x>=paperRect.x && y>=paperRect.y && x<=paperRect.x+paperRect.w && y<=paperRect.y+paperRect.h; }
+let drawing=false, panning=false, start={x:0,y:0}, last={x:0,y:0}, activeTouches=0; let currentStroke=null;
+function setCtx(){ ctx.lineJoin='round'; ctx.lineCap=(tool==='marker'||tool==='pen')?cap:'round';
+  if(tool==='eraser'){ ctx.globalCompositeOperation='destination-out'; ctx.strokeStyle='#000'; ctx.globalAlpha=1; }
+  else if(tool==='marker'){ ctx.globalCompositeOperation='source-over'; ctx.strokeStyle=color; ctx.globalAlpha=alpha; }
+  else { ctx.globalCompositeOperation='source-over'; ctx.strokeStyle=color; ctx.globalAlpha=1; }
+  ctx.lineWidth=Math.max(1, Math.round(size*DPR));
+}
+function showGuide(sx,sy,ex,ey){ gGuide.clearRect(0,0,cvGuide.width,cvGuide.height);
+  gGuide.save(); gGuide.setLineDash([6*DPR,6*DPR]); gGuide.lineWidth=Math.max(1,Math.round(size*DPR));
+  gGuide.lineCap=cap; gGuide.strokeStyle='#7ec8ff'; gGuide.beginPath(); gGuide.moveTo(sx,sy); gGuide.lineTo(ex,ey); gGuide.stroke(); gGuide.restore(); }
+function clearGuide(){ gGuide.clearRect(0,0,cvGuide.width,cvGuide.height); }
+function toUV(x,y){ return {u:(x-paperRect.x)/paperRect.w, v:(y-paperRect.y)/paperRect.h}; }
+function fromUV(u,v){ return {x:paperRect.x + u*paperRect.w, y:paperRect.y + v*paperRect.h}; }
+
+function onDown(e){
+  if(e.pointerType==='touch') activeTouches++;
+  if(tool==='hand'){ panning=true; cv.style.cursor='grabbing'; return; }
+  if(tool==='keyboard'){ return; }
+  if(palmReject && e.pointerType==='touch' && activeTouches>1){ return; }
+  const p=pointerToCanvas(e); if(!inPaperXY(p.x,p.y)) return;
+  e.preventDefault(); try{cv.setPointerCapture(e.pointerId)}catch{}
+  drawing=true; start=last=p; clearGuide();
+  currentStroke={tool:(tool==='marker'?'marker':tool==='eraser'?'eraser':'pen'),
+    color:(tool==='marker'||tool==='pen')?color:'#000000', alpha:(tool==='marker')?alpha:1, cap:cap, sizeU:(size/paperRect.h), pts:[toUV(p.x,p.y)]};
+}
+function onMove(e){
+  if(tool==='hand' && panning){ panX+=e.movementX||0; panY+=e.movementY||0; updateViewportTransform(); return; }
+  if(tool==='keyboard') return;
+  if(!drawing) return;
+  const p=pointerToCanvas(e);
+  const straight=(straightToggle);
+  if(straight){ showGuide(start.x,start.y,p.x,p.y); return; }
+  const evs=(e.getCoalescedEvents&&e.getCoalescedEvents())||[e];
+  setCtx(); ctx.beginPath(); ctx.moveTo(last.x,last.y);
+  for(const ev of evs){ const q=pointerToCanvas(ev); if(!inPaperXY(q.x,q.y)) continue; ctx.lineTo(q.x,q.y); currentStroke.pts.push(toUV(q.x,q.y)); last=q; }
+  ctx.stroke();
+}
+function onUp(e){
+  if(e.pointerType==='touch') activeTouches=Math.max(0,activeTouches-1);
+  if(tool==='hand' && panning){ panning=false; cv.style.cursor='grab'; return; }
+  if(tool==='keyboard') { clearGuide(); return; }
+  if(!drawing){ clearGuide(); return; }
+  const p=pointerToCanvas(e);
+  if(straightToggle){ setCtx(); ctx.beginPath(); ctx.moveTo(start.x,start.y); ctx.lineTo(p.x,p.y); ctx.stroke(); currentStroke.pts.push(toUV(p.x,p.y)); }
+  drawing=false; clearGuide();
+  if(currentStroke && currentStroke.pts.length>1){ Pages.cur().strokes.push(currentStroke); pushHistory(); }
+  currentStroke=null;
+}
+cv.addEventListener('pointerdown',onDown,{passive:false});
+cv.addEventListener('pointermove',onMove,{passive:false});
+cv.addEventListener('pointerup',onUp,{passive:false});
+cv.addEventListener('pointercancel',onUp,{passive:false});
+
+function redrawAll(){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.save(); ctx.beginPath(); ctx.rect(paperRect.x,paperRect.y,paperRect.w,paperRect.h); ctx.clip();
+  for(const st of Pages.cur().strokes){
+    const w=st.sizeU*paperRect.h; ctx.lineJoin='round'; ctx.lineCap=st.cap||'round';
+    ctx.globalCompositeOperation=(st.tool==='eraser')?'destination-out':'source-over';
+    ctx.globalAlpha=(st.tool==='marker')?(st.alpha??0.5):1.0;
+    ctx.strokeStyle=(st.tool==='pen'||st.tool==='marker')?(st.color||'#000'):'#000';
+    ctx.lineWidth=Math.max(1,Math.round(w));
+    const p0=fromUV(st.pts[0].u,st.pts[0].v); ctx.beginPath(); ctx.moveTo(p0.x,p0.y);
+    for(let i=1;i<st.pts.length;i++){ const pi=fromUV(st.pts[i].u,st.pts[i].v); ctx.lineTo(pi.x,pi.y); }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* ===== Zoom controls ===== */
+function setZoom(z){
+  const z0=zoom, z1=Math.max(0.6,Math.min(3,z));
+  const vrW=viewport.clientWidth, vrH=viewport.clientHeight; const Cx=vrW/2, Cy=vrH/2;
+  const Ux=(Cx - panX)/z0, Uy=(Cy - panY)/z0;
+  zoom=z1; panX = Cx - Ux*z1; panY = Cy - Uy*z1;
+  updateViewportTransform();
+  $('#btnZoomReset').textContent=Math.round(zoom*100)+'%';
+}
+$('#btnZoomIn').onclick = ()=>setZoom(zoom+0.1);
+$('#btnZoomOut').onclick= ()=>setZoom(zoom-0.1);
+$('#btnZoomReset').onclick=()=>setZoom(1);
+
+/* ===== TEXT (Keyboard tool) ===== */
+let activeText=null;
+function setActiveText(el){ if(activeText && activeText!==el) activeText.classList.remove('focus'); activeText=el; }
+function layerPointFromClient(e){
+  const L=textLayer.getBoundingClientRect();
+  const x=(e.clientX-L.left), y=(e.clientY-L.top);
+  return {x,y};
+}
+function placeCaretAtEnd(el){
+  const r=document.createRange(); r.selectNodeContents(el); r.collapse(false);
+  const s=window.getSelection(); s.removeAllRanges(); s.addRange(r);
+}
+function createTextBox(x,y,txt=''){
+  const wrap=document.createElement('div');
+  wrap.className='note-text';
+  wrap.style.left=Math.max(paperRect.x/DPR, x-40)+'px';
+  wrap.style.top =Math.max(paperRect.y/DPR, y-14)+'px';
+
+  const inner=document.createElement('div');
+  inner.className='note-inner';
+  inner.contentEditable='true';
+  inner.textContent = txt||'';
+
+  const del=document.createElement('button');
+  del.textContent='削除'; del.className='del';
+  del.setAttribute('contenteditable','false'); del.tabIndex=-1;
+
+  wrap.append(inner, del);
+  textLayer.appendChild(wrap);
+
+  del.addEventListener('click',(ev)=>{ ev.stopPropagation(); wrap.remove(); pushHistoryDebounced(); });
+  wrap.addEventListener('pointerdown',(ev)=>{ ev.stopPropagation(); setActiveText(wrap); inner.focus(); });
+  inner.addEventListener('input', ()=>pushHistoryDebounced());
+  inner.addEventListener('blur', ()=>pushHistoryDebounced());
+
+  setActiveText(wrap);
+  inner.focus(); placeCaretAtEnd(inner);
+  return wrap;
+}
+textLayer.addEventListener('pointerdown',(e)=>{
+  if(tool!=='keyboard') return;
+  const p=layerPointFromClient(e);
+  if(e.target.classList.contains('note-text') || e.target.closest('.note-text')) return;
+  createTextBox(p.x, p.y, '');
+});
+$('#btnTextAdd').addEventListener('click',()=>{
+  const L=textLayer.getBoundingClientRect();
+  createTextBox(L.width/2, L.height/2, '');
+});
+$('#btnTextBold').addEventListener('click',()=>{
+  if(!activeText) return;
+  const inner=activeText.querySelector('.note-inner'); if(!inner) return;
+  const cur=inner.style.fontWeight;
+  inner.style.fontWeight = (cur==='700' || cur==='bold')?'400':'700';
+  pushHistoryDebounced();
+});
+$('#btnTextIt').addEventListener('click',()=>{
+  if(!activeText) return;
+  const inner=activeText.querySelector('.note-inner'); if(!inner) return;
+  inner.style.fontStyle = (inner.style.fontStyle==='italic')?'normal':'italic';
+  pushHistoryDebounced();
+});
+$('#btnTextDel').addEventListener('click',()=>{
+  if(!activeText) return;
+  const inner=activeText.querySelector('.note-inner'); if(!inner) return;
+  const sel=window.getSelection();
+  if(sel && sel.rangeCount>0 && inner.contains(sel.anchorNode)){
+    document.execCommand && document.execCommand('delete');
+    pushHistoryDebounced();
+  }else{
+    inner.textContent=''; pushHistoryDebounced();
+  }
+});
+$('#btnTextBoxDel').addEventListener('click',()=>{
+  if(!activeText) return; activeText.remove(); activeText=null; pushHistoryDebounced();
+});
+function rehydrateTextLayer(){
+  textLayer.querySelectorAll('.note-text').forEach(box=>{
+    if(box._rehydrated) return;
+    box._rehydrated=true;
+
+    let inner = box.querySelector('.note-inner');
+    if(!inner){
+      inner = document.createElement('div');
+      inner.className='note-inner';
+      inner.contentEditable='true';
+      inner.textContent = box.textContent.replace('削除','');
+      const oldDel = box.querySelector('.del'); if(oldDel) oldDel.remove();
+      box.textContent=''; box.appendChild(inner);
+    }
+    let del = box.querySelector('.del');
+    if(!del){
+      del=document.createElement('button'); del.textContent='削除'; del.className='del';
+      del.setAttribute('contenteditable','false'); del.tabIndex=-1;
+      box.appendChild(del);
+    }
+    del.addEventListener('click',(ev)=>{ ev.stopPropagation(); box.remove(); pushHistoryDebounced(); });
+    box.addEventListener('pointerdown',(ev)=>{ ev.stopPropagation(); setActiveText(box); inner.focus(); });
+    inner.addEventListener('input', ()=>pushHistoryDebounced());
+    inner.addEventListener('blur', ()=>pushHistoryDebounced());
+  });
+}
+
+/* ===== STATE SYNC ===== */
+function flushText(){ Pages.cur().textsHTML = textLayer.innerHTML || ''; }
+
+/* ===== output/save/load ===== */
+function composite(){ const out=document.createElement('canvas'); out.width=cv.width; out.height=cv.height; const o=out.getContext('2d');
+  o.drawImage(cvPaper,0,0); o.drawImage(cv,0,0);
+  const L=textLayer.getBoundingClientRect();
+  [...textLayer.querySelectorAll('.note-text')].forEach(n=>{ const r=n.getBoundingClientRect();
+    const x=((r.left-L.left)*(cv.width/(L.width||1))), y=((r.top-L.top)*(cv.height/(L.height||1)));
+    const inner = n.querySelector('.note-inner') || n;
+    const fs=Math.max(12, parseFloat(getComputedStyle(inner).fontSize)||16)*DPR;
+    o.fillStyle='#111'; o.font= ( (getComputedStyle(inner).fontStyle==='italic'?'italic ':'')
+      + (getComputedStyle(inner).fontWeight||'400') + ' ' + fs + 'px system-ui' );
+    const text = inner.textContent;
+    o.fillText(text, x, y+fs);
+  });
+  return out; }
+$('#btnPng').onclick=()=>composite().toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='note-link.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),800)});
+$('#btnPrint').onclick=()=>window.print();
+$('#btnShare').onclick=()=>{composite().toBlob(async b=>{const f=new File([b],'note.png',{type:'image/png'});if(navigator.share&&navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f],title:'Note Link'})}catch(e){}}else{const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;const ts=Date.now();a.download='note-link-'+ts+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(u),800)}})};
+
+let fileHandle=null;
+function exportJSON(){ flushText(); return JSON.stringify({ v:'HF6s-rs6',
+  pages: Pages.list.map(pg=>({strokes:pg.strokes||[],textsHTML:pg.textsHTML||'', bg:pg.bg && pg.bg.dataURL ? {dataURL:pg.bg.dataURL}:null})),
+  idx: Pages.idx, grid:{on:gridOn,stepMM:gridStepMM,color:gridColor},
+  side: document.body.classList.contains('toolbar-right')?'right':'left',
+  tools: perTool
+}); }
+async function doSave(){ try{
+    const blob=new Blob([exportJSON()],{type:'application/json'});
+    if('showSaveFilePicker' in window){ if(!fileHandle){ fileHandle=await window.showSaveFilePicker({suggestedName:'note-link-rs6.json',types:[{description:'Note Link JSON',accept:{'application/json':['.json']}}]}); }
+      const w=await fileHandle.createWritable(); await w.write(blob); await w.close();
+    }else{ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='note-link-rs6.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),800); }
+  }catch(e){} }
+async function doLoad(){ try{
+    let f=null;
+    if('showOpenFilePicker' in window){ const [h]=await window.showOpenFilePicker({types:[{description:'Note Link JSON',accept:{'application/json':['.json']}}]}); f=await h.getFile(); fileHandle=h; }
+    else{ const inp=document.createElement('input'); inp.type='file'; inp.accept='.json,application/json';
+      f=await new Promise(res=>{ inp.onchange=()=>res(inp.files[0]); inp.click(); });
+    }
+    const txt=await f.text(); const data=JSON.parse(txt);
+    Pages.list=(data.pages||[]).map(pg=>{ const entry={strokes:pg.strokes||[],textsHTML:pg.textsHTML||'',bg:null}; if(pg.bg && pg.bg.dataURL){ const img=new Image(); img.src=pg.bg.dataURL; entry.bg={dataURL:pg.bg.dataURL,img}; } return entry; });
+    if(!Pages.list.length) Pages.list=[{strokes:[],textsHTML:'',bg:null}];
+    Pages.idx=Math.max(0,Math.min(Pages.list.length-1,data.idx||0));
+    gridOn=!!data.grid?.on; gridStepMM=data.grid?.stepMM||10; gridColor=data.grid?.color||'#b7bfd6';
+    if(data.side==='right'){ document.body.classList.add('toolbar-right'); } else { document.body.classList.remove('toolbar-right'); }
+    if(data.tools){ Object.assign(perTool, data.tools); }
+    textLayer.innerHTML=Pages.cur().textsHTML||''; rehydrateTextLayer(); updatePageIndicator(); drawPaper(); redrawAll(); pushHistory();
+  }catch(e){} }
+$('#btnSave').onclick=doSave; $('#btnLoad').onclick=doLoad;
+
+/* ===== image: set background only ===== */
+async function pickImage(){
+  try{
+    if('showOpenFilePicker' in window){
+      const [h]=await window.showOpenFilePicker({types:[{description:'JPEG/PNG',accept:{'image/*':['.jpg','.jpeg','.png']}}]});
+      return await h.getFile();
+    }else{
+      const inp=document.createElement('input'); inp.type='file'; inp.accept='image/jpeg,image/png';
+      return await new Promise(res=>{ inp.onchange=()=>res(inp.files[0]); inp.click(); });
+    }
+  }catch(e){ return null; }
+}
+function fitImageToPaper(img){
+  const off=document.createElement('canvas'); off.width=Math.round(paperRect.w); off.height=Math.round(paperRect.h);
+  const o=off.getContext('2d'); const sc=Math.min(off.width/img.naturalWidth, off.height/img.naturalHeight);
+  const w=img.naturalWidth*sc, h=img.naturalHeight*sc, x=(off.width-w)/2, y=(off.height-h)/2;
+  o.fillStyle='#fff'; o.fillRect(0,0,off.width,off.height); o.drawImage(img,x,y,w,h);
+  const dataURL=off.toDataURL('image/jpeg',0.9); const fitted=new Image(); fitted.src=dataURL;
+  return {dataURL, img:fitted};
+}
+async function setBackgroundFromPicker(){
+  const file=await pickImage(); if(!file) return;
+  const tmp=new Image(); tmp.src=URL.createObjectURL(file);
+  await new Promise(r=>{ tmp.onload=r; tmp.onerror=r; });
+  const bg=fitImageToPaper(tmp); URL.revokeObjectURL(tmp.src);
+  Pages.cur().bg=bg; drawPaper(); redrawAll(); pushHistory();
+}
+document.getElementById('btnSetBgTop').onclick=()=>setBackgroundFromPicker();
+document.getElementById('btnSetBg_m').onclick=()=>setBackgroundFromPicker();
+
+/* ===== undo/redo ===== */
+const hist=[], redoStack=[];
+function snapshot(){ flushText(); return {pages:JSON.parse(JSON.stringify(Pages.list.map(p=>({strokes:p.strokes,textsHTML:p.textsHTML,bg:p.bg?{dataURL:p.bg.dataURL}:null})))), idx:Pages.idx, grid:{on:gridOn,step:gridStepMM,color:gridColor}, side: document.body.classList.contains('toolbar-right')?'right':'left', tools: perTool}; }
+function pushHistory(){ hist.push(snapshot()); if(hist.length>40) hist.shift(); redoStack.length=0; }
+let pushTimer=0;
+function pushHistoryDebounced(){ clearTimeout(pushTimer); pushTimer=setTimeout(pushHistory, 250); }
+function restoreSnap(s){
+  Pages.list=s.pages.map(pg=>{ const entry={strokes:pg.strokes||[],textsHTML:pg.textsHTML||'',bg:null}; if(pg.bg&&pg.dataURL){ const img=new Image(); img.src=pg.dataURL; entry.bg={dataURL:pg.dataURL,img}; } return entry; });
+  Pages.idx=Math.max(0,Math.min(Pages.list.length-1,s.idx||0));
+  if(s.side==='right'){ document.body.classList.add('toolbar-right'); } else { document.body.classList.remove('toolbar-right'); }
+  if(s.tools){ Object.assign(perTool, s.tools); }
+  textLayer.innerHTML=Pages.cur().textsHTML||''; rehydrateTextLayer(); updatePageIndicator(); drawPaper(); redrawAll();
+}
+$('#btnUndo').onclick=()=>{ if(!hist.length) return; const cur=snapshot(); const prev=hist.pop(); redoStack.push(cur); restoreSnap(prev); };
+$('#btnRedo').onclick=()=>{ const nxt=redoStack.pop(); if(!nxt) return; hist.push(snapshot()); restoreSnap(nxt); };
+
+/* ===== Header rail scroll + discoverability (fade/hint) ===== */
+const rail = document.getElementById('railScroll');
+const railWrap = document.getElementById('railWrap');
+const railHint = document.getElementById('railHint');
+
+rail.addEventListener('wheel',(e)=>{ const useY=Math.abs(e.deltaY)>=Math.abs(e.deltaX); const d=useY?e.deltaY:e.deltaX;
+  if(d!==0){ rail.scrollLeft+=d; e.preventDefault(); } },{passive:false});
+
+let railDown=false, railDrag=false, railStartX=0, railStartLeft=0, railPointerId=null;
+const DRAG_THRESHOLD=8;
+
+rail.addEventListener('pointerdown',(e)=>{
+  if(e.button!==0 && e.pointerType==='mouse') return;
+  railDown=true; railDrag=false; railStartX=e.clientX; railStartLeft=rail.scrollLeft; railPointerId=e.pointerId;
+  // 重要: ここではpreventDefaultしない → ボタンのclickを阻害しない
+});
+
+rail.addEventListener('pointermove',(e)=>{
+  if(!railDown) return;
+  const dx=e.clientX-railStartX;
+  if(!railDrag && Math.abs(dx)>DRAG_THRESHOLD){ railDrag=true; rail.classList.add('dragging'); rail.setPointerCapture?.(railPointerId); }
+  if(railDrag){ rail.scrollLeft=railStartLeft-dx; e.preventDefault(); }  // ドラッグ中のみ抑止
+},{passive:false});
+
+function railEnd(e){
+  if(!railDown) return;
+  if(railDrag){ e.preventDefault(); }
+  railDown=false; railDrag=false; rail.classList.remove('dragging'); try{ rail.releasePointerCapture?.(railPointerId);}catch{} railPointerId=null;
+}
+rail.addEventListener('pointerup',railEnd,{passive:false});
+rail.addEventListener('pointercancel',railEnd,{passive:false});
+rail.addEventListener('pointerleave',railEnd,{passive:true});
+
+function updateRailDiscoverability(){
+  const can = rail.scrollWidth > rail.clientWidth + 1;
+  railWrap.classList.toggle('can-overflow', can);
+  const sc=rail.scrollLeft, max=rail.scrollWidth-rail.clientWidth-1;
+  railWrap.classList.toggle('at-start', sc<=0);
+  railWrap.classList.toggle('at-end', sc>=max);
+}
+function hintMaybe(){
+  let shown=false;
+  try{ shown=sessionStorage.getItem('railHinted')==='1'; }catch{}
+  if(shown) return;
+  if(railWrap.classList.contains('can-overflow')){
+    railHint.classList.add('show');
+    setTimeout(()=>{
+      railHint.classList.remove('show');
+      try{ sessionStorage.setItem('railHinted','1'); }catch{}
+    },2200);
+  }
+}
+function hintDismiss(){
+  railHint.classList.remove('show');
+  try{ sessionStorage.setItem('railHinted','1'); }catch{}
+}
+rail.addEventListener('scroll',()=>{ updateRailDiscoverability(); },{passive:true});
+rail.addEventListener('wheel',()=>{ hintDismiss(); },{passive:true});
+rail.addEventListener('pointerdown',()=>{ hintDismiss(); },{passive:true});
+
+/* ===== Collapsible toolbar: nearest-edge docking; handle persists ===== */
+const bodyEl=document.body, tbHandle=document.getElementById('tbHandle');
+function updateHandleIcon(){ const open=!isCollapsed(); tbHandle.innerHTML=open
+  ? '<svg viewBox="0 0 24 24"><path d="M5 15 L12 8 L19 15 Z"/></svg>'
+  : '<svg viewBox="0 0 24 24"><path d="M5 9 L12 16 L19 9 Z"/></svg>'; }
+function isCollapsed(){ return bodyEl.classList.contains('tb-collapsed'); }
+function applyHandleX(px){ const x=Math.max(4, Math.min(Math.max(4,innerWidth-40), px)); tbHandle.style.left=x+'px'; }
+function saveHandleX(px){ try{ localStorage.setItem('tbHandleX', String(px)); sessionStorage.setItem('tbHandleX', String(px)); }catch{} }
+function loadHandleX(){ try{ const s=sessionStorage.getItem('tbHandleX'); if(s!=null) return parseInt(s,10)||8; const v=localStorage.getItem('tbHandleX'); return (v==null?8:parseInt(v,10)||8);}catch{return 8;} }
+function getPaperLeftCSS(){ const r=cv.getBoundingClientRect(); return r.left + (paperRect.x / DPR); }
+
+let draggingHandle=false, handleMoved=false, hx=0, startX=0, saveTick=0, justDragged=false;
+let handleXCurrent = loadHandleX();
+
+function decideSideByHandle(){ return handleXCurrent > innerWidth/2 ? 'right':'left'; }
+function setToolbarSide(side){
+  if(side==='right'){ bodyEl.classList.add('toolbar-right'); }
+  else{ bodyEl.classList.remove('toolbar-right'); }
+}
+function decideOverlay(){
+  bodyEl.classList.toggle('overlay-toolbar', isTablet());
+}
+
+function toggleToolbar(mode='auto'){
+  const preAnchor = getPaperLeftCSS();
+  const willCollapse=(mode==='auto')?!isCollapsed():(mode==='collapse');
+  if(willCollapse){
+    bodyEl.classList.add('tb-collapsed'); tbHandle.setAttribute('aria-expanded','false');
+  }else{
+    setToolbarSide(decideSideByHandle()); // dock to nearest edge by handle
+    bodyEl.classList.remove('tb-collapsed'); tbHandle.setAttribute('aria-expanded','true');
+  }
+  applyBars(); fitCanvases();
+  const postAnchor = getPaperLeftCSS();
+  const deltaScreen = preAnchor - postAnchor;
+  panX += deltaScreen; updateViewportTransform();
+  updateHandleIcon();
+  applyHandleX(handleXCurrent);
+  updateRailDiscoverability(); hintMaybe();
+}
+
+/* ハンドル */
+tbHandle.addEventListener('click', e=>{
+  if(justDragged){ justDragged=false; return; }
+  toggleToolbar('auto');
+});
+tbHandle.addEventListener('pointerdown', e=>{
+  draggingHandle=true; handleMoved=false; startX=e.clientX; hx=parseInt(tbHandle.style.left||handleXCurrent,10)||8;
+  tbHandle.setPointerCapture?.(e.pointerId); e.preventDefault();
+},{passive:false});
+tbHandle.addEventListener('pointermove', e=>{
+  if(!draggingHandle) return;
+  const dx=e.clientX-startX;
+  if(Math.abs(dx)>0){ handleMoved=true; }
+  const nx=Math.max(4, Math.min(Math.max(4,innerWidth-40), hx+dx));
+  tbHandle.style.left=nx+'px';
+  handleXCurrent = nx;
+  const now=performance.now(); if(now-saveTick>30){ saveHandleX(nx); saveTick=now; }
+  e.preventDefault();
+},{passive:false});
+function endHandle(e){
+  if(!draggingHandle) return;
+  draggingHandle=false;
+  const nx=parseInt(tbHandle.style.left||handleXCurrent,10)||8;
+  handleXCurrent = nx; saveHandleX(handleXCurrent);
+  if(handleMoved){ justDragged=true; setTimeout(()=>{ justDragged=false; },0); e.preventDefault(); }
+  try{tbHandle.releasePointerCapture?.(e.pointerId);}catch{}
+}
+tbHandle.addEventListener('pointerup', endHandle, {passive:false});
+tbHandle.addEventListener('pointercancel', endHandle, {passive:false});
+function clampHandle(){ const x=parseInt(tbHandle.style.left||handleXCurrent,10)||8; applyHandleX(x); }
+
+/* ===== boot ===== */
+function boot(){
+  decideOverlay();
+  setToolbarSide(decideSideByHandle());
+  updateViewportTransform(); fitCanvases(); setActiveTool('pen');
+  updateHandleIcon(); applyHandleX(handleXCurrent);
+  panel.classList.remove('show'); $$('.tool[data-tool="settings"]').forEach(b=>b.classList.remove('active'));
+  rehydrateTextLayer();
+  updateRailDiscoverability(); hintMaybe();
+  updatePageIndicator();
+  pushHistory();
+}
+boot();
+</script>
+</body>
+</html>
